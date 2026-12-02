@@ -1,43 +1,32 @@
-package main
+package crawler
 
 import (
-	"bytes"
-	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"sync"
 	"time"
-
-	"golang.org/x/net/html"
-	"golang.org/x/net/html/atom"
 )
-
-// Queue used for url's
-type queue struct {
-	value []string
-}
-
-func (q *queue) Enqueue(val string) {
-	q.value = append(q.value, val)
-}
-
-func (q *queue) Dequeue() (string, bool) {
-	if len(q.value) == 0 {
-		return "", false
-	}
-
-	rm := q.value[0]
-	q.value = q.value[1:]
-
-	return rm, true
-}
 
 // Crawler struct
 type Crawler struct {
 	Seen    map[string]bool
+	Visited []string
+	Failed  map[string]error
 	ToVisit queue
 	Limit   int
+}
+
+func NewCrawler(intitalLink string, limit int) Crawler {
+	return Crawler{
+		Seen:    map[string]bool{intitalLink: true},
+		Visited: []string{},
+		Failed:  map[string]error{},
+		ToVisit: queue{
+			value: []string{intitalLink},
+		},
+		Limit: limit,
+	}
 }
 
 // Structs used to carry data through channels b/w goroutines
@@ -50,16 +39,15 @@ type PageToParse struct {
 type ParsedPage struct {
 	URL   string
 	links []string
+	Err   error
 }
 
-func NewCrawler(intitalLink string, limit int) Crawler {
-	return Crawler{
-		Seen: map[string]bool{intitalLink: true},
-		ToVisit: queue{
-			value: []string{intitalLink},
-		},
-		Limit: limit,
-	}
+// Struct for crawl result
+type CrawlResult struct {
+	VisitedPages   int
+	FailedPages    int
+	VisitedURLs    []string
+	DiscoveredURLs int
 }
 
 func cleanLink(pageUrl string, currentlink string) (string, bool) {
@@ -87,6 +75,13 @@ func (c *Crawler) clean(parsedPageChannel chan ParsedPage, linkSend chan []strin
 
 	for page := range parsedPageChannel {
 
+		if page.Err != nil {
+			c.Failed[page.URL] = page.Err
+			linkSend <- nil
+			continue
+		}
+
+		c.Visited = append(c.Visited, page.URL)
 		var links []string
 
 		for _, link := range page.links {
@@ -108,91 +103,6 @@ func (c *Crawler) clean(parsedPageChannel chan ParsedPage, linkSend chan []strin
 	}
 
 	close(linkSend)
-
-}
-
-// Recives from the fetcher through channel and parse the html to get the links.
-// go's html library used here.
-func parse(pages chan PageToParse, parsedPageChannel chan ParsedPage) {
-
-	for page := range pages {
-
-		if page.Err != nil {
-			parsedPageChannel <- ParsedPage{URL: page.URL}
-			continue
-		}
-
-		htmlprs, err := html.Parse(page.Body)
-		if err != nil {
-			fmt.Println("error parsing html:", err)
-			parsedPageChannel <- ParsedPage{URL: page.URL}
-			continue
-		}
-
-		links := []string{}
-
-		for n := range htmlprs.Descendants() {
-			if n.Type == html.ElementNode && n.DataAtom == atom.A {
-				for _, a := range n.Attr {
-					if a.Key == "href" {
-						links = append(links, a.Val)
-					}
-				}
-			}
-		}
-
-		parsedPageChannel <- ParsedPage{
-			URL:   page.URL,
-			links: links,
-		}
-	}
-	close(parsedPageChannel)
-
-}
-
-// dispatcher spins up multipe fetcher functions, thus we write in buffered channel.
-// If the channel is full then we block and wait till the read page can be sent.
-func fetcher(client *http.Client, url string, pagesChannel chan PageToParse) {
-
-	req, err := http.NewRequest("GET", url, nil)
-	if err != nil {
-
-		// Send a empty string with error here so the channel dispatcher won't wait for the empty fetch worker.
-		pagesChannel <- PageToParse{
-			URL: url,
-			Err: err,
-		}
-		return
-	}
-
-	req.Header.Set("User-Agent", "Go-Bot/0.1")
-
-	get, err := client.Do(req)
-	if err != nil {
-		fmt.Println("Request failed:", err)
-		pagesChannel <- PageToParse{
-			URL: url,
-			Err: err,
-		}
-		return
-	}
-
-	body, err := io.ReadAll(get.Body)
-	get.Body.Close()
-
-	if err != nil {
-		fmt.Println("Error reading body:", err)
-		pagesChannel <- PageToParse{
-			URL: url,
-			Err: err,
-		}
-		return
-	}
-
-	pagesChannel <- PageToParse{
-		URL:  url,
-		Body: bytes.NewReader(body),
-	}
 
 }
 
@@ -242,7 +152,7 @@ func (c *Crawler) dispatcher(linksChannel chan []string, pagesChannel chan PageT
 
 // bufferSize does not create much of a change, I expected it to increase from 1 to 8 atleast but its pretty much the same.
 // Which means prolly the channels are not blocking for much at any point. (which makes sense as all the fetch worker feed into the same pipiline)
-func (c *Crawler) Crawl() error {
+func (c *Crawler) Crawl() (CrawlResult, error) {
 
 	bufferSize := 32
 
@@ -269,17 +179,17 @@ func (c *Crawler) Crawl() error {
 	}()
 
 	wg.Wait()
-	return nil
-}
 
-func main() {
+	var urls []string
 
-	crawler := NewCrawler("https://quotes.toscrape.com", 500)
-	if err := crawler.Crawl(); err != nil {
-		fmt.Println(err)
+	for _, link := range c.Visited {
+		urls = append(urls, link)
 	}
 
-	for link := range crawler.Seen {
-		fmt.Println(link)
-	}
+	return CrawlResult{
+		VisitedPages:   len(c.Visited),
+		FailedPages:    len(c.Failed),
+		DiscoveredURLs: len(c.Seen),
+		VisitedURLs:    urls,
+	}, nil
 }
