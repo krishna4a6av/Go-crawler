@@ -7,8 +7,8 @@ import (
 
 func main() {
 
-	crawler := crawler.NewCrawler("https://quotes.toscrape.com", 500)
-	res, err := crawler.Crawl()
+	c := crawler.NewCrawler("https://quotes.toscrape.com", 500)
+	res, err := c.Crawl()
 	if err != nil {
 		fmt.Println(err)
 		return
