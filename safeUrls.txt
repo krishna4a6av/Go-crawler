@@ -1,0 +1,4 @@
+https://books.toscrape.com/
+https://quotes.toscrape.com/
+https://httpbin.org/
+
